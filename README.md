@@ -63,6 +63,7 @@ more than our extremely naive approach.
 We can improve this slightly by chosing to only include `0xfa` if α_current_row > β_last_row.
 In our worst case, we should have the same amount of bytes in a frame as our extremely naive approach.
 But on average, this will lower our bytes per frame.
+With this, we are down to ~200 bytes per frame, or 1.1MB.
 
 ```python
 frame_orignal: list[list[int]] = [[...],...,[...]]
@@ -94,7 +95,7 @@ we just need keep track of a row variable.
 
 ```cpp
 
-unsigned char frame[256]; // 256 byte buffer so we dont
+unsigned char frame[256]; // 256 byte buffer so we dont need to wrap i around.. for now
 int row = 0;
 for(int i = 0; i < sizeof(frame); ++i) {
     if (frame[i] == 0xfa) {
@@ -103,9 +104,73 @@ for(int i = 0; i < sizeof(frame); ++i) {
     }
     int alpha = frame[i++];
     int beta = frame[i];
+    if (alpha >= beta) {
+        ++row;
+    }
     for(;alpha < beta;) {
         display.drawPixel(alpha++, row, 1);
     } 
 }
 
 ```
+
+## Special flags
+### Encoding
+As we have seen, the use of a special flag helps us with special cases (such as new row). Below, i have defined a few special bytes
+with functions that will considerably increase encoding costs.
+
+| Byte | Function |
+|------|----------|
+| `0xf0` | Invert last frame |
+| `0xf1` | All pixels of frame off |
+| `0xf2` | All pixels of frame on |
+| `0xf3` | Repeat last frame by value of next byte |
+| `0xf4` | Last frame (really useful if there are only a pair of frame) |
+| `0xf5` | Invert last row | 
+| `0xf6` | All pixels of row off |
+| `0xf7` | All pixels of row on |
+| `0xf8` | Repeast last row by value of next byte |
+| `0xf9` | Last row (same nuance as `0xf4`) |
+| `0xfa` | Enter next row (where α_current_row >= β_last_row) |
+| `0xfb` | Current row = shift last row right by value of next byte |
+| `0xfc` | Current row = shift last row left by value of next byte |
+
+For `0xfb` and `0xfc` I could've made it an unsigned type and saved a check.. whatever
+We have alot going on in here. I of course should've incrementally introduced these flags... but whatever
+As you can see, there are a *few* flags, and I will explain my reaoning below:
+
+First, we need atleast 5 varibles:
+
+`β`, `current_row`, `current_original_row`, `last_row`, `current_frame`,  `last_frame`
+
+We assume that `last_row` is the original (un-encoded). The following is the general encoding checks that will occur:
+
+```
+[ROWS]
+< Current original row = Last? > ------> < flag check > ------------------------- > [copy_row = true if false, copies += 1] 
+   ^        |                   (true)          |           
+   |        |                                   | (invert = true)
+   |        | (false)                           |
+   |        v                                   --> [write 0xf5 & move to next row]
+   |    < Current original row + shift [-64...64] = Last? >  -----> < flag check > ---------> [write 0xfb/fc + shift]
+   |            |                                           (true)      |
+   |            | (false after all)                                     | (invert = true)
+   |            v                                                       V 
+   |        < Invert current row >                                  [write 0xf5, write 0xfb/fc + shift]
+   |                   |    |
+   | {invert = true}   |    | (invert = true)
+   |                   |    |
+   |-------------------|    /
+                           /
+                       |---
+                       |
+                       v                (copy_row = true)
+                < current row != Last > ------------------> [write 0xf8 + copies, move to next loop]
+        
+```
+
+This looks more complex than intended... but it is simple, just a few checks.
+
+
+### Decoding
+Decoding is much simpler as we just follow instructions given above
